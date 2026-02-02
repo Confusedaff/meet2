@@ -1,0 +1,54 @@
+FROM golang:1.24.6-alpine AS builder
+
+WORKDIR /app
+
+# Install build dependencies
+RUN apk add --no-cache git ca-certificates tzdata make build-base
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+# Build binary with production flags
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+    -ldflags="-w -s -X github.com/livekit/livekit-server/version.Version=${VERSION:-dev}" \
+    -o livekit-server ./cmd/server
+
+# Production image
+FROM alpine:3.19
+
+LABEL maintainer="LiveKit"
+LABEL description="Production-ready LiveKit WebRTC server"
+
+# Install runtime dependencies
+RUN apk add --no-cache ca-certificates tzdata curl
+
+# Create non-root user
+RUN addgroup -g 1000 livekit && \
+    adduser -u 1000 -G livekit -D livekit
+
+WORKDIR /app
+
+# Copy binary from builder
+COPY --from=builder /app/livekit-server .
+
+# Copy default config
+COPY --chown=livekit:livekit config-sample.yaml ./config.yaml
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD curl -f http://localhost:7880/health || exit 1
+
+# Switch to non-root user
+USER livekit
+
+# Expose ports
+EXPOSE 7880 7881 7882 50000-50100/udp
+
+# Set environment variables for production
+ENV LOG_LEVEL=info
+ENV GOMEMLIMIT=1GiB
+
+ENTRYPOINT ["/app/livekit-server"]
+CMD ["--config", "/app/config.yaml"]
